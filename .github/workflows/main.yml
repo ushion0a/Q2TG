@@ -4,6 +4,10 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   publish:
     name: Publish container image
@@ -35,9 +39,10 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GPR_TOKEN }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -51,5 +56,17 @@ jobs:
             "REPO=${{ github.repository }}"
             "REF=${{ github.ref }}"
             "COMMIT=${{ github.sha }}"
-          secrets: |
-            "npmrc=//npm.pkg.github.com/:_authToken=${{ secrets.GPR_TOKEN }}"
+
+      - name: Verify published image
+        if: github.actor != 'dependabot[bot]'
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}@${IMAGE_DIGEST}"
+          docker pull "$IMAGE"
+          ACTUAL_NODE="$(docker run --rm --entrypoint node "$IMAGE" --version)"
+          EXPECTED_NODE="$(<.node-version)"
+          printf 'Published image: %s\nNode: %s\n' "$IMAGE" "$ACTUAL_NODE"
+          test "$ACTUAL_NODE" = "v$EXPECTED_NODE"
+          REVISION="$(docker image inspect "$IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')"
+          test "$REVISION" = "$GITHUB_SHA"
