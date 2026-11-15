@@ -9,8 +9,8 @@ const preSetupCommands = [
 
 const commonPrivateCommands = [
   new Api.BotCommand({
-    command: 'login',
-    description: '当 QQ 处于下线状态时，使用此命令重新登录 QQ',
+    command: 'userbot_login',
+    description: '重新扫码登录 Telegram UserBot',
   }),
   new Api.BotCommand({
     command: 'flags',

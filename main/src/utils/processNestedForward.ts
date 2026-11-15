@@ -4,9 +4,11 @@ import db from '../models/db';
 
 export default async (messages: ForwardMessage[], fromPairId: number) => {
   for (const message of messages) {
-    for (const elem of message.message) {
-      if (elem.type !== 'json') continue;
-      const parsed = forwardHelper.processJson(elem.data);
+    for (const [index, elem] of message.message.entries()) {
+      if (elem.type !== 'json' && elem.type !== 'forward') continue;
+      const parsed = elem.type === 'forward'
+        ? { type: 'forward', resId: elem.id, fileName: '' }
+        : forwardHelper.processJson(elem.data);
       if (parsed.type !== 'forward') continue;
       let entity = await db.forwardMultiple.findFirst({ where: { resId: parsed.resId } });
       if (!entity) {
@@ -18,7 +20,7 @@ export default async (messages: ForwardMessage[], fromPairId: number) => {
           },
         });
       }
-      elem.data = JSON.stringify({ type: 'forward', uuid: entity.id });
+      message.message[index] = { type: 'json', data: JSON.stringify({ type: 'forward', uuid: entity.id }) };
     }
   }
 }

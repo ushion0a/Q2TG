@@ -6,7 +6,6 @@ import { md5 } from '../utils/hashing';
 import { getAvatar } from '../utils/urls';
 import db from './db';
 import flags from '../constants/flags';
-import { NapCatGroup } from '../client/NapCatClient';
 
 const log = getLogger('ForwardPair');
 
@@ -22,10 +21,6 @@ export class Pair {
   public static getByDbId(dbId: number) {
     return this.dbIdMap.get(dbId);
   }
-
-  // 群成员的 tg 账号对应它对应的 QQ 账号获取到的 Group 对象
-  // 只有群组模式有效
-  public readonly instanceMapForTg = {} as { [tgUserId: string]: Group };
 
   constructor(
     public readonly qq: Friend | Group,
@@ -56,7 +51,7 @@ export class Pair {
     catch (e) {
       log.error(`修改群简介失败: ${e.message}`);
     }
-    if (!(this.flags & flags.NAME_LOCKED) && this.qq instanceof NapCatGroup) {
+    if (!(this.flags & flags.NAME_LOCKED) && 'gid' in this.qq && this.qq.renew) {
       const info = await this.qq.renew();
       try {
         await this._tg.editTitle(info.group_name);

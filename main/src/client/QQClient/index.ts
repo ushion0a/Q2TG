@@ -1,5 +1,4 @@
-import { CreateOicqParams } from '../OicqClient';
-import { Friend, Group, SendableElem } from './entity';
+import { Friend, FriendRequestEvent, Group, GroupInviteEvent, ImageElem, SendableElem } from './entity';
 import {
   FriendIncreaseEvent,
   GroupMemberDecreaseEvent,
@@ -7,8 +6,6 @@ import {
   MessageEvent,
   MessageRecallEvent, PokeEvent,
 } from './events';
-import type { FriendRequestEvent, GroupInviteEvent, ImageElem } from '@icqqjs/icqq';
-import { CreateNapCatParams } from '../NapCatClient';
 
 export * from './events';
 export * from './entity';
@@ -17,7 +14,12 @@ export interface CreateQQClientParamsBase {
   id: number;
 }
 
-export type CreateQQClientParams = CreateOicqParams | CreateNapCatParams;
+export interface CreateNapCatParams extends CreateQQClientParamsBase {
+  type: 'napcat';
+  wsUrl: string;
+}
+
+export type CreateQQClientParams = CreateNapCatParams;
 
 export abstract class QQClient {
   protected constructor(
@@ -31,6 +33,7 @@ export abstract class QQClient {
 
   public abstract isOnline(): Promise<boolean>;
 
+  public abstract readonly kind: 'napcat';
 
   private static existedBots = {} as { [id: number]: Promise<QQClient> };
 
@@ -39,23 +42,10 @@ export abstract class QQClient {
       return this.existedBots[params.id];
     }
 
-    let client: Promise<QQClient>;
-    let clientType: {
-      create(params: CreateQQClientParams): Promise<QQClient>;
+    const clientType = require('../NapCatClient/client').NapCatClient as {
+      create(params: CreateNapCatParams): Promise<QQClient>;
     };
-
-    switch (params.type) {
-      case 'oicq':
-        clientType = require('../OicqClient').default;
-        break;
-      case 'napcat':
-        clientType = require('../NapCatClient').NapCatClient;
-        break;
-      default:
-        throw new Error('Unknown client type');
-    }
-
-    client = clientType.create(params);
+    const client = clientType.create(params);
 
     this.existedBots[params.id] = client;
     return client;

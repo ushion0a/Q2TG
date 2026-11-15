@@ -14,7 +14,6 @@ import { Api } from 'telegram';
 import commands from '../constants/commands';
 import TelegramChat from '../client/TelegramChat';
 import RequestController from '../controllers/RequestController';
-import OicqErrorNotifyController from '../controllers/OicqErrorNotifyController';
 import { MarkupLike } from 'telegram/define';
 import { Button } from 'telegram/tl/custom/button';
 import { QqBot } from '@prisma/client';
@@ -26,9 +25,9 @@ import AliveCheckController from '../controllers/AliveCheckController';
 import { QQClient } from '../client/QQClient';
 import posthog from './posthog';
 import LoadingController from '../controllers/LoadingController';
-import { sleep } from 'telegram/Helpers';
 import TypingController from '../controllers/TypingController';
 import GroupNameRefreshController from '../controllers/GroupNameRefreshController';
+import createUserBotByQrCode from '../helpers/userBotLogin';
 
 export default class Instance {
   public static readonly instances: Instance[] = [];
@@ -44,8 +43,8 @@ export default class Instance {
   private readonly log: Logger;
 
   public tgBot: Telegram;
-  public tgUser: Telegram;
-  public oicq: QQClient;
+  public tgUser?: Telegram;
+  public qqClient: QQClient;
   public isInit = false;
 
   private _ownerChat: TelegramChat;
@@ -53,7 +52,6 @@ export default class Instance {
   public forwardPairs: ForwardPairs;
   private setupController: SetupController;
   private instanceManageController: InstanceManageController;
-  private oicqErrorNotifyController: OicqErrorNotifyController;
   private requestController: RequestController;
   private configController: ConfigController;
   private deleteMessageController: DeleteMessageController;
@@ -67,6 +65,7 @@ export default class Instance {
   private loadingController: LoadingController;
   private typingController: TypingController;
   private groupNameRefreshController: GroupNameRefreshController;
+  private userBotLoginPromise?: Promise<boolean>;
 
   private constructor(public readonly id: number) {
     this.log = getLogger(`Instance - ${this.id}`);
@@ -80,7 +79,6 @@ export default class Instance {
 
     if (!dbEntry) {
       if (this.id === 0) {
-        // 创建零号实例
         await db.instance.create({
           data: { id: 0 },
         });
@@ -119,40 +117,26 @@ export default class Instance {
       if (!this.isSetup || !this._owner) {
         this.log.info('当前服务器未配置，请向 Bot 发送 /setup 来设置');
         this.setupController = new SetupController(this, this.tgBot);
-        // 这会一直卡在这里，所以要新开一个异步来做，提前返回掉上面的
-        ({ tgUser: this.tgUser, oicq: this.oicq } = await this.setupController.waitForFinish());
+        ({ tgUser: this.tgUser, qqClient: this.qqClient } = await this.setupController.waitForFinish());
         this._ownerChat = await this.tgBot.getChat(this.owner);
       }
       else {
-        this.log.debug('正在登录 TG UserBot');
-        this.tgUser = await Telegram.connect(this._userSessionId);
-        this.log.info('TG UserBot 登录完成');
         this._ownerChat = await this.tgBot.getChat(this.owner);
-        this.log.debug('正在登录 OICQ');
-        this.oicq = await QQClient.create({
-          type: this.qq.type,
+        await this.tryConnectUserBot();
+        this.log.debug('正在连接 QQ 后端');
+        if (this.qq.type !== 'napcat') {
+          throw new Error('当前实例仍配置为已移除的旧 QQ 后端，请在数据库中改用 NapCat 后端后重试');
+        }
+        this.qqClient = await QQClient.create({
+          type: 'napcat',
           id: this.qq.id,
-          uin: Number(this.qq.uin),
-          password: this.qq.password,
-          platform: this.qq.platform,
-          signApi: this.qq.signApi,
-          signVer: this.qq.signVer,
-          signDockerId: this.qq.signDockerId,
-          onVerifyDevice: async (phone) => {
-            return await this.waitForOwnerInput(`请输入手机 ${phone} 收到的验证码`);
-          },
-          onVerifySlider: async (url) => {
-            return await this.waitForOwnerInput(`收到滑块验证码 <code>${url}</code>\n` +
-              '请使用<a href="https://github.com/mzdluo123/TxCaptchaHelper/releases">此软件</a>验证并输入 Ticket',
-            );
-          },
           wsUrl: this.qq.wsUrl,
         });
-        this.log.info('OICQ 登录完成');
+        this.log.info('QQ 后端连接完成');
       }
-      this.aliveCheckController = new AliveCheckController(this, this.tgBot, this.tgUser, this.oicq);
-      this.loadingController = new LoadingController(this, this.tgBot, this.tgUser, this.oicq);
-      this.forwardPairs = await ForwardPairs.load(this.id, this.oicq, this.tgBot, this.tgUser);
+      this.aliveCheckController = new AliveCheckController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.loadingController = new LoadingController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.forwardPairs = await ForwardPairs.load(this.id, this.qqClient, this.tgBot, this.tgUser);
       this.setupCommands()
         .then(() => this.log.info('命令设置成功'))
         .catch(e => {
@@ -162,26 +146,104 @@ export default class Instance {
       if (this.id === 0) {
         this.instanceManageController = new InstanceManageController(this, this.tgBot);
       }
-      this.oicqErrorNotifyController = new OicqErrorNotifyController(this, this.oicq);
-      this.requestController = new RequestController(this, this.tgBot, this.oicq);
-      this.configController = new ConfigController(this, this.tgBot, this.tgUser, this.oicq);
-      this.deleteMessageController = new DeleteMessageController(this, this.tgBot, this.tgUser, this.oicq);
-      this.miraiSkipFilterController = new MiraiSkipFilterController(this, this.tgBot, this.tgUser, this.oicq);
-      this.inChatCommandsController = new InChatCommandsController(this, this.tgBot, this.tgUser, this.oicq);
-      this.quotLyController = new QuotLyController(this, this.tgBot, this.oicq);
-      this.typingController = new TypingController(this, this.tgBot, this.tgUser, this.oicq);
-      this.forwardController = new ForwardController(this, this.tgBot, this.tgUser, this.oicq);
+      this.requestController = new RequestController(this, this.tgBot, this.qqClient);
+      this.configController = new ConfigController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.deleteMessageController = new DeleteMessageController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.miraiSkipFilterController = new MiraiSkipFilterController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.inChatCommandsController = new InChatCommandsController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.quotLyController = new QuotLyController(this, this.tgBot, this.qqClient);
+      this.typingController = new TypingController(this, this.tgBot, this.tgUser, this.qqClient);
+      this.forwardController = new ForwardController(this, this.tgBot, this.tgUser, this.qqClient);
       if (this.workMode === 'group') {
-        this.hugController = new HugController(this, this.tgBot, this.oicq);
+        this.hugController = new HugController(this, this.tgBot, this.qqClient);
       }
       else {
-        this.groupNameRefreshController = new GroupNameRefreshController(this, this.tgBot, this.tgUser, this.oicq);
+        this.groupNameRefreshController = new GroupNameRefreshController(this, this.tgBot, this.tgUser, this.qqClient);
       }
-      this.fileAndFlashPhotoController = new FileAndFlashPhotoController(this, this.tgBot, this.oicq);
+      this.fileAndFlashPhotoController = new FileAndFlashPhotoController(this, this.tgBot, this.qqClient);
       this.isInit = true;
       this.loadingController.off();
     })()
       .then(() => this.log.info('初始化已完成'));
+  }
+
+  private async tryConnectUserBot() {
+    if (env.DISABLE_TG_USERBOT) {
+      this.log.warn('环境变量 DISABLE_TG_USERBOT 已启用，跳过 TG UserBot 登录');
+      await this.notifyOwner('UserBot 已通过环境变量禁用。需要启用时请移除 DISABLE_TG_USERBOT 并重启。');
+      return;
+    }
+    if (!this._userSessionId) {
+      this.log.warn('未配置 TG UserBot session，跳过 TG UserBot 登录');
+      await this.notifyOwner('UserBot 未登录，部分功能不可用。请发送 /userbot_login 扫码登录。');
+      return;
+    }
+    try {
+      this.log.debug('正在登录 TG UserBot');
+      this.tgUser = await Telegram.connect(this._userSessionId);
+      this.log.info('TG UserBot 登录完成');
+    }
+    catch (e) {
+      this.tgUser = undefined;
+      this.log.error('TG UserBot 登录失败，继续以 Bot 模式运行', e);
+      posthog.capture('TG UserBot 登录失败', { error: e });
+      await this.notifyOwner('UserBot 登录失败，程序已继续运行但部分功能不可用。请发送 /userbot_login 重新扫码登录。');
+    }
+  }
+
+  public async loginUserBotWithQrCode() {
+    if (this.userBotLoginPromise) {
+      await this.notifyOwner('UserBot 扫码登录流程已经在进行中，请扫描最近收到的二维码。');
+      return await this.userBotLoginPromise;
+    }
+    this.userBotLoginPromise = this.doLoginUserBotWithQrCode();
+    try {
+      return await this.userBotLoginPromise;
+    }
+    finally {
+      this.userBotLoginPromise = undefined;
+    }
+  }
+
+  private async doLoginUserBotWithQrCode() {
+    if (env.DISABLE_TG_USERBOT) {
+      await this.notifyOwner('UserBot 已通过环境变量禁用。需要启用时请移除 DISABLE_TG_USERBOT 并重启。');
+      return false;
+    }
+    if (!this.ownerChat) {
+      this._ownerChat = await this.tgBot.getChat(this.owner);
+    }
+    await this.notifyOwner('正在生成 UserBot 登录二维码，请在 Telegram 手机客户端中扫码。');
+    const tgUser = await createUserBotByQrCode(this.ownerChat, (err) => this.log.error(err));
+    try {
+      await this.setUserSessionId(tgUser.sessionId);
+    }
+    catch (error) {
+      await tgUser.disconnect();
+      throw error;
+    }
+    const previousUser = this.tgUser;
+    this.tgUser = tgUser;
+    this.forwardPairs && await this.forwardPairs.reload(this.qqClient, this.tgBot, this.tgUser);
+    this.configController?.setUserBot(this.tgUser);
+    this.deleteMessageController?.setUserBot(this.tgUser);
+    this.forwardController?.setUserBot(this.tgUser);
+    if (previousUser && !Instance.instances.some(instance => instance !== this && instance.tgUser === previousUser)) {
+      await previousUser.disconnect();
+    }
+    await this.notifyOwner('UserBot 登录成功。');
+    return true;
+  }
+
+  private async notifyOwner(message: string) {
+    try {
+      if (!this.owner) return;
+      const ownerChat = this.ownerChat || await this.tgBot.getChat(this.owner);
+      await ownerChat.sendMessage({ message, linkPreview: false });
+    }
+    catch (e) {
+      this.log.warn('通知 Owner 失败', e);
+    }
   }
 
   public async login(botToken?: string) {
@@ -203,7 +265,6 @@ export default class Instance {
 
   private async setupCommands() {
     await this.tgBot.setCommands([], new Api.BotCommandScopeUsers());
-    // 设定管理员的
     if (this.id === 0) {
       await this.tgBot.setCommands(
         this.workMode === 'personal' ? commands.personalPrivateSuperAdminCommands : commands.groupPrivateSuperAdminCommands,
@@ -220,10 +281,8 @@ export default class Instance {
         }),
       );
     }
-    // 设定群组内的
     await this.tgBot.setCommands(
       this.workMode === 'personal' ? commands.personalInChatCommands : commands.groupInChatCommands,
-      // 普通用户其实不需要这些命令，这样可以让用户的输入框少点东西
       new Api.BotCommandScopeChatAdmins(),
     );
   }
@@ -247,7 +306,7 @@ export default class Instance {
   }
 
   get qqUin() {
-    return this.oicq.uin;
+    return this.qqClient.uin;
   }
 
   get isSetup() {
@@ -263,7 +322,7 @@ export default class Instance {
   }
 
   get userMe() {
-    return this.tgUser.me;
+    return this.tgUser?.me;
   }
 
   get ownerChat() {
@@ -318,13 +377,13 @@ export default class Instance {
       .then(() => this.log.trace(sessionId));
   }
 
-  set userSessionId(sessionId: number) {
-    this._userSessionId = sessionId;
-    db.instance.update({
+  public async setUserSessionId(sessionId: number) {
+    await db.instance.update({
       data: { userSessionId: sessionId },
       where: { id: this.id },
-    })
-      .then(() => this.log.trace(sessionId));
+    });
+    this._userSessionId = sessionId;
+    this.log.trace(sessionId);
   }
 
   set qqBotId(id: number) {

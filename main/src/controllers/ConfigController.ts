@@ -14,7 +14,6 @@ import {
   QQClient,
 } from '../client/QQClient';
 import { MessageEvent } from '../client/QQClient';
-import OicqClient from '../client/OicqClient';
 
 export default class ConfigController {
   private readonly configService: ConfigService;
@@ -23,18 +22,30 @@ export default class ConfigController {
 
   constructor(private readonly instance: Instance,
               private readonly tgBot: Telegram,
-              private readonly tgUser: Telegram,
-              private readonly oicq: QQClient) {
+              private tgUser: Telegram | undefined,
+              private readonly qqClient: QQClient) {
     this.log = getLogger(`ConfigController - ${instance.id}`);
-    this.configService = new ConfigService(this.instance, tgBot, tgUser, oicq);
+    this.configService = new ConfigService(this.instance, tgBot, tgUser, qqClient);
     tgBot.addNewMessageEventHandler(this.handleMessage);
     tgBot.addNewServiceMessageEventHandler(this.handleServiceMessage);
     tgBot.addChannelParticipantEventHandler(this.handleChannelParticipant);
-    oicq.addNewMessageEventHandler(this.handleQqMessage);
-    oicq.addGroupMemberDecreaseEventHandler(this.handleGroupDecrease);
-    this.instance.workMode === 'personal' && oicq.addGroupMemberIncreaseEventHandler(this.handleMemberIncrease);
-    this.instance.workMode === 'personal' && oicq.addFriendIncreaseEventHandler(this.handleFriendIncrease);
-    this.instance.workMode === 'personal' && this.configService.setupFilter();
+    qqClient.addNewMessageEventHandler(this.handleQqMessage);
+    qqClient.addGroupMemberDecreaseEventHandler(this.handleGroupDecrease);
+    this.instance.workMode === 'personal' && qqClient.addGroupMemberIncreaseEventHandler(this.handleMemberIncrease);
+    this.instance.workMode === 'personal' && qqClient.addFriendIncreaseEventHandler(this.handleFriendIncrease);
+    this.setupUserBotFilter();
+  }
+
+  public setUserBot(tgUser?: Telegram) {
+    this.tgUser = tgUser;
+    this.configService.setUserBot(tgUser);
+    this.setupUserBotFilter();
+  }
+
+  private setupUserBotFilter() {
+    if (this.instance.workMode !== 'personal' || !this.tgUser) return;
+    this.configService.setupFilter()
+      .catch(e => this.log.warn('设置 UserBot 文件夹失败', e));
   }
 
   private handleMessage = async (message: Api.Message) => {
@@ -52,6 +63,15 @@ export default class ConfigController {
     }
     else if (message.isPrivate) {
       switch (messageSplit[0]) {
+        case '/userbot_login':
+          try {
+            await this.instance.loginUserBotWithQrCode();
+          }
+          catch (e) {
+            this.log.error('UserBot 扫码登录失败', e);
+            await message.reply({ message: 'UserBot 登录失败，请发送 /userbot_login 重试。详细原因见服务日志。' });
+          }
+          return true;
         case '/flag':
         case '/flags':
           messageSplit.shift();
@@ -70,11 +90,6 @@ export default class ConfigController {
             return true;
           case '/migrate':
             await this.configService.migrateAllChats();
-            return true;
-          case '/login':
-            if (this.oicq instanceof OicqClient) {
-              await this.oicq.oicq.login();
-            }
             return true;
           case '/refresh_all':
             await this.configService.refreshAll();
@@ -109,8 +124,10 @@ export default class ConfigController {
       pair.tg = await this.tgBot.getChat(message.action.channelId);
       // 升级之后 bot 的管理权限可能没了，需要修复一下
       if (this.instance.workMode === 'personal') {
-        const chatForUser = await this.tgUser.getChat(message.action.channelId);
-        await chatForUser.setAdmin(this.tgBot.me.username);
+        if (this.tgUser) {
+          const chatForUser = await this.tgUser.getChat(message.action.channelId);
+          await chatForUser.setAdmin(this.tgBot.me.username);
+        }
       }
       else {
         await pair.tg.sendMessage({
@@ -134,7 +151,7 @@ export default class ConfigController {
       return false;
     }
     // 有未创建转发群的新私聊消息时自动创建
-    const refChat = await this.oicq.getChat(chat.uin) as Friend; // 重新获取一次，以获取备注
+    const refChat = await this.qqClient.getChat(chat.uin) as Friend; // 重新获取一次，以获取备注
     promise = this.configService.createGroupAndLink(refChat, undefined, true, undefined, message.tempChatFromGroupId);
     this.createPrivateMessageGroupBlockList.set(chat.uin, promise);
     await promise;
@@ -142,7 +159,7 @@ export default class ConfigController {
   };
 
   private handleMemberIncrease = async (event: GroupMemberIncreaseEvent) => {
-    if (event.userId !== this.oicq.uin || this.instance.forwardPairs.find(event.chat)) return;
+    if (event.userId !== this.qqClient.uin || this.instance.forwardPairs.find(event.chat)) return;
     // 是新群并且是自己加入了
     await this.configService.promptNewQqChat(event.chat);
   };
@@ -168,7 +185,7 @@ export default class ConfigController {
   private handleGroupDecrease = async (event: GroupMemberDecreaseEvent) => {
     // 如果是自己被踢出群，则删除对应的配置
     // 如果是群主解散群，则删除对应的配置
-    if (event.userId !== this.oicq.uin) return;
+    if (event.userId !== this.qqClient.uin) return;
     const pair = this.instance.forwardPairs.find(event.chat);
     if (!pair) return;
     await this.instance.forwardPairs.remove(pair);

@@ -12,7 +12,6 @@ import getAboutText from '../utils/getAboutText';
 import random from '../utils/random';
 import { Friend, Group, QQClient } from '../client/QQClient';
 import posthog from '../models/posthog';
-import OicqClient from '../client/OicqClient';
 
 const DEFAULT_FILTER_ID = 114; // 514
 
@@ -22,10 +21,22 @@ export default class ConfigService {
 
   constructor(private readonly instance: Instance,
               private readonly tgBot: Telegram,
-              private readonly tgUser: Telegram,
-              private readonly oicq: QQClient) {
+              private tgUser: Telegram | undefined,
+              private readonly qqClient: QQClient) {
     this.log = getLogger(`ConfigService - ${instance.id}`);
     this.owner = tgBot.getChat(this.instance.owner);
+  }
+
+  public setUserBot(tgUser?: Telegram) {
+    this.tgUser = tgUser;
+  }
+
+  private async requireUserBot() {
+    if (!this.tgUser) {
+      await (await this.owner).sendMessage('UserBot 未登录，无法执行此操作。请发送 /userbot_login 扫码登录。');
+      throw new Error('TG UserBot 未登录');
+    }
+    return this.tgUser;
   }
 
   private getAssociateLink(roomId: number) {
@@ -36,7 +47,7 @@ export default class ConfigService {
 
   // 开始添加转发群组流程
   public async addGroup() {
-    const qGroups = (await this.oicq.getGroupList())
+    const qGroups = (await this.qqClient.getGroupList())
       .filter(it => !this.instance.forwardPairs.find(-it.gid));
     const buttons = qGroups.map(e =>
       this.instance.workMode === 'personal' ?
@@ -54,7 +65,7 @@ export default class ConfigService {
 
   // 只可能是 personal 运行模式
   public async addFriend() {
-    const friends = await this.oicq.getFriendsWithCluster();
+    const friends = await this.qqClient.getFriendsWithCluster();
     await (await this.owner).createPaginatedInlineSelector('选择分组', friends.map(e => [
       Button.inline(e.name || '(未知名称)', this.tgBot.registerCallback(
         () => this.openFriendSelection(e.friends, e.name),
@@ -90,7 +101,7 @@ export default class ConfigService {
   }
 
   public async addExact(gin: number) {
-    const group = await this.oicq.pickGroup(gin);
+    const group = await this.qqClient.pickGroup(gin);
     let avatar: Buffer;
     try {
       avatar = await getAvatar(-group.gid);
@@ -120,7 +131,7 @@ export default class ConfigService {
   public async createGroupAndLink(room: number | Friend | Group, title?: string, status: boolean | Api.Message = true, chat?: TelegramChat, qqFromGroupId?: number) {
     this.log.info(`创建群组并关联：${room}`);
     if (typeof room === 'number') {
-      room = await this.oicq.getChat(room, qqFromGroupId);
+      room = await this.qqClient.getChat(room, qqFromGroupId);
     }
     if (!title) {
       // TS 这边不太智能
@@ -130,11 +141,6 @@ export default class ConfigService {
       else {
         title = room.name;
       }
-    }
-    if (!title && this.oicq instanceof OicqClient && 'uin' in room && qqFromGroupId) {
-      // 可能是群临时
-      const info = await this.oicq.oicq.getGroupMemberInfo(qqFromGroupId, room.uin);
-      title = info.card || info.nickname;
     }
     let isFinish = false;
     try {
@@ -153,8 +159,9 @@ export default class ConfigService {
       }
 
       if (!chat) {
+        const tgUser = await this.requireUserBot();
         // 创建群聊，拿到的是 user 的 chat
-        chat = await this.tgUser.createChat(title, await getAboutText(room, false));
+        chat = await tgUser.createChat(title, await getAboutText(room, false));
 
         // 添加机器人
         status && await status.edit({ text: '正在添加机器人…' });
@@ -168,11 +175,12 @@ export default class ConfigService {
       // 添加到 Filter
       try {
         status && await status.edit({ text: '正在将群添加到文件夹…' });
-        const dialogFilters = await this.tgUser.getDialogFilters();
+        const tgUser = await this.requireUserBot();
+        const dialogFilters = await tgUser.getDialogFilters();
         const filter = dialogFilters.filters.find(e => e instanceof Api.DialogFilter && e.id === DEFAULT_FILTER_ID) as Api.DialogFilter;
         if (filter) {
           filter.includePeers.push(utils.getInputPeer(chat));
-          await this.tgUser.updateDialogFilter({
+          await tgUser.updateDialogFilter({
             id: DEFAULT_FILTER_ID,
             filter,
           });
@@ -196,8 +204,8 @@ export default class ConfigService {
       // 关联写入数据库
       const chatForBot = await this.tgBot.getChat(chat.id);
       status && await status.edit({ text: '正在写数据库…' });
-      this.log.debug('正在写数据库:', room, chatForBot, chat, this.oicq, qqFromGroupId);
-      const dbPair = await this.instance.forwardPairs.add(room, chatForBot, chat, this.oicq, qqFromGroupId);
+      this.log.debug('正在写数据库:', room, chatForBot, chat, this.qqClient, qqFromGroupId);
+      const dbPair = await this.instance.forwardPairs.add(room, chatForBot, chat, this.qqClient, qqFromGroupId);
       isFinish = true;
 
       // 更新头像
@@ -250,10 +258,10 @@ export default class ConfigService {
   public async createLinkGroup(qqRoomId: number, tgChatId: number) {
     if (this.instance.workMode === 'group') {
       try {
-        const qGroup = await this.oicq.getChat(qqRoomId) as Group;
+        const qGroup = await this.qqClient.getChat(qqRoomId) as Group;
         const tgChat = await this.tgBot.getChat(tgChatId);
-        const tgUserChat = await this.tgUser.getChat(tgChatId);
-        await this.instance.forwardPairs.add(qGroup, tgChat, tgUserChat, this.oicq);
+        const tgUserChat = this.tgUser ? await this.tgUser.getChat(tgChatId) : tgChat;
+        await this.instance.forwardPairs.add(qGroup, tgChat, tgUserChat, this.qqClient);
         await tgChat.sendMessage(`QQ群：${qGroup.name} (<code>${qGroup.gid}</code>)已与 ` +
           `Telegram 群 ${(tgChat.entity as Api.Channel).title} (<code>${tgChatId}</code>)关联`);
         if (!(tgChat.entity instanceof Api.Channel)) {
@@ -271,14 +279,16 @@ export default class ConfigService {
       }
     }
     else {
-      const chat = await this.tgUser.getChat(tgChatId);
+      const tgUser = await this.requireUserBot();
+      const chat = await tgUser.getChat(tgChatId);
       await this.createGroupAndLink(qqRoomId, undefined, true, chat);
     }
   }
 
   // 创建 QQ 群组的文件夹
   public async setupFilter() {
-    const result = await this.tgUser.getDialogFilters();
+    const tgUser = await this.requireUserBot();
+    const result = await tgUser.getDialogFilters();
     let filter = result.filters.find(e => e instanceof Api.DialogFilter && e.id === DEFAULT_FILTER_ID);
     if (!filter) {
       this.log.info('创建 TG 文件夹');
@@ -289,7 +299,7 @@ export default class ConfigService {
         id: DEFAULT_FILTER_ID,
         title: 'QQ',
         pinnedPeers: [
-          (await this.tgUser.getChat(this.tgBot.me.username)).inputPeer,
+          (await tgUser.getChat(this.tgBot.me.username)).inputPeer,
         ],
         includePeers: [],
         excludePeers: [],
@@ -297,7 +307,7 @@ export default class ConfigService {
       });
       let errorText = '设置文件夹失败';
       try {
-        const isSuccess = await this.tgUser.updateDialogFilter({
+        const isSuccess = await tgUser.updateDialogFilter({
           id: DEFAULT_FILTER_ID,
           filter,
         });
@@ -315,9 +325,10 @@ export default class ConfigService {
   }
 
   public async migrateAllChats() {
+    const tgUser = await this.requireUserBot();
     const dbPairs = await db.forwardPair.findMany();
     for (const forwardPair of dbPairs) {
-      const chatForUser = await this.tgUser.getChat(Number(forwardPair.tgChatId));
+      const chatForUser = await tgUser.getChat(Number(forwardPair.tgChatId));
       if (chatForUser.entity instanceof Api.Chat) {
         this.log.info('升级群组 ', chatForUser.id);
         await chatForUser.migrate();

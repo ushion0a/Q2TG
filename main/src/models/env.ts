@@ -6,7 +6,6 @@ const configParsed = z.object({
   CACHE_DIR: z.string().default(path.join(process.env.DATA_DIR || path.resolve('./data'), 'cache')),
 
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'mark', 'off']).default('info'),
-  OICQ_LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'mark', 'off']).default('warn'),
   TG_LOG_LEVEL: z.enum(['none', 'error', 'warn', 'info', 'debug']).default('warn'),
 
   FFMPEG_PATH: z.string().optional(),
@@ -15,8 +14,6 @@ const configParsed = z.object({
   // 只会在实例 0 自动使用
   NAPCAT_WS_URL: z.string().url().optional(),
 
-  SIGN_API: z.string().url().optional(),
-  SIGN_VER: z.string().optional(),
 
   TG_API_ID: z.string().regex(/^\d+$/).transform(Number),
   TG_API_HASH: z.string(),
@@ -25,6 +22,7 @@ const configParsed = z.object({
   TG_INITIAL_DCID: z.string().regex(/^\d+$/).transform(Number).optional(),
   TG_INITIAL_SERVER: z.string().ip().optional(),
   TG_USE_TEST_DC: z.string().transform((v) => ['true', '1', 'yes'].includes(v.toLowerCase())).default('false'),
+  DISABLE_TG_USERBOT: z.string().transform((v) => ['true', '1', 'yes'].includes(v.toLowerCase())).default('false'),
   IPV6: z.string().transform((v) => ['true', '1', 'yes'].includes(v.toLowerCase())).default('false'),
 
   PROXY_IP: z.string().ip().optional(),

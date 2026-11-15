@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:labs
 
-FROM node:22-slim AS base
+FROM node:26.13.1-bookworm-slim AS base
 RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,target=/var/lib/apt,sharing=locked \
@@ -18,13 +18,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
   apt update && apt-get --no-install-recommends install -y \
     python3 build-essential pkg-config \
     libpixman-1-dev libcairo2-dev libpango1.0-dev libgif-dev libjpeg62-turbo-dev libpng-dev librsvg2-dev libvips-dev
-COPY pnpm-workspace.yaml package.json pnpm-lock.yaml .npmrc /app/
+COPY pnpm-workspace.yaml package.json pnpm-lock.yaml /app/
 COPY patches /app/patches
 COPY main/package.json /app/main/
 COPY ui/ /app/ui/
 
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store,sharing=locked \
-    --mount=type=secret,id=npmrc,target=/root/.npmrc \
     pnpm install --frozen-lockfile
 COPY main/tsconfig.json main/build.ts /app/main/
 COPY main/prisma /app/main/prisma
@@ -32,7 +31,6 @@ COPY main/src /app/main/src
 RUN cd main && pnpm exec prisma generate
 RUN cd main && pnpm run build
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store,sharing=locked \
-    --mount=type=secret,id=npmrc,target=/root/.npmrc \
     pnpm deploy --filter=q2tg-main --prod deploy
 RUN cd ui && pnpm run build
 

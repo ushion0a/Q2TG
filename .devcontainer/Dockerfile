@@ -15,7 +15,7 @@ RUN sed -i 's/\${CONAN_LIBS}/z/g' CMakeLists.txt && sed -i 's/include(conanbuild
 RUN cmake CMakeLists.txt && make
 
 
-FROM mcr.microsoft.com/devcontainers/typescript-node:22-bookworm
+FROM node:26.13.1-bookworm-slim
 
 RUN rm -f /etc/apt/apt.conf.d/docker-clean; echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -25,6 +25,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     libpixman-1-0 libcairo2 libpango1.0-0 libgif7 libjpeg62-turbo libpng16-16 librsvg2-2 libvips42 ffmpeg librlottie0-1 \
     python3 build-essential pkg-config \
     libpixman-1-dev libcairo2-dev libpango1.0-dev libgif-dev libjpeg62-turbo-dev libpng-dev librsvg2-dev libvips-dev
+
+RUN npm add -g pnpm@9.13.2
 
 COPY --from=tgs-to-gif-build /app/tgs_to_gif /usr/local/bin/tgs_to_gif
 ENV TGS_TO_GIF=/usr/local/bin/tgs_to_gif

@@ -7,9 +7,17 @@ QQ 群与 Telegram 群相互转发的 bot
 
 请看 [手册](https://kb.0w.al/文档/Q2TG/安装部署)，[从 V3 更新到 V4](https://kb.0w.al/文档/Q2TG/从%20V3%20更新到%20V4)
 
-v2.x 及以上版本同时需要机器人账号以及登录 Telegram 个人账号，需要自己注册 Telegram API ID，并且还需要配置一些辅助服务。
+需要 Telegram 机器人账号和自行注册的 Telegram API ID / API Hash，并按部署方式配置 PostgreSQL 等辅助服务。
 
-如果你主要使用群组模式并且不想使用个人账号登录 UserBot，可以使用去除 UserBot 的 [Nofated095/Q2TG](https://github.com/Nofated095/Q2TG) 版本。一些功能例如撤回检测将无法使用
+运行环境为 Node.js 26.13.1 或更新版本，仓库的 `.node-version`、Docker 镜像和开发容器固定使用 26.13.1，包管理器为 pnpm 9.13.2。
+
+QQ 端通过 OneBot 11 WebSocket 连接 NapCat 或 LLOneBot。部署时可用 `NAPCAT_WS_URL` 为零号实例指定 `ws://` 或 `wss://` 地址，也可以在 `/setup` 中输入地址。icqq 后端和签名服务配置已移除；已有 icqq 实例需要改为 OneBot WebSocket 后端。数据库中的旧后端字段保留用于保护已有数据，但不能继续使用旧协议登录。
+
+初始化时，机器人会发送 Telegram UserBot 登录二维码。在 Telegram 手机客户端的「设置 → 设备 → 连接桌面设备」中扫码；如果账号启用了二步验证，再按机器人提示输入密码。二维码刷新、登录完成或失败时会删除相应二维码，二步验证输入也会删除。之后可在与机器人的私聊中发送 `/userbot_login` 重新扫码登录，只有实例主人可以操作。
+
+UserBot 暂时无法登录时，程序可以继续以 Bot 模式运行；也可以设置 `DISABLE_TG_USERBOT=true` 跳过登录。直接检测 Telegram 消息删除、自动创建个人模式群组等依赖个人账号的功能将不可用。需要启用时移除该环境变量并重启，再发送 `/userbot_login`。
+
+GitHub Actions 在推送后使用仓库的 `GITHUB_TOKEN` 发布 `ghcr.io/<仓库所有者>/q2tg`，需要 `contents: read` 和 `packages: write` 权限。发布后会按镜像 digest 拉取，并检查容器内 Node 版本和 OCI 提交标记。
 
 ## 支持的消息类型
 

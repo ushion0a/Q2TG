@@ -1,20 +1,27 @@
-import { CreateQQClientParamsBase, Friend, FriendIncreaseEvent, Group, GroupMemberDecreaseEvent, GroupMemberIncreaseEvent, GroupNameChangeEvent, InputStatusChangeEvent, MessageEvent, MessageRecallEvent, PokeEvent, QQClient, SendableElem } from '../QQClient';
+import { CreateNapCatParams, Friend, FriendIncreaseEvent, Group, GroupMemberDecreaseEvent, GroupMemberIncreaseEvent, GroupNameChangeEvent, ImageElem, InputStatusChangeEvent, MessageEvent, MessageRecallEvent, PokeEvent, QQClient, SendableElem } from '../QQClient';
 import random from '../../utils/random';
 import { getLogger, Logger } from 'log4js';
 import posthog from '../../models/posthog';
-import type { Receive, WSReceiveHandler, WSSendParam, WSSendReturn } from 'node-napcat-ts';
-import { NapCatFriend, NapCatGroup } from './entity';
-import { napCatReceiveToMessageElem } from './convert';
+import type { Send, WSReceiveHandler, WSSendParam, WSSendReturn } from 'node-napcat-ts';
+import { NapCatFriend } from './entity';
+import { NapCatGroup } from './group';
+import { napCatReceiveToMessageElem, OneBotForwardMessage, OneBotReceive } from './convert';
 import { NapCatFriendRequestEvent, NapCatGroupEvent, NapCatGroupInviteEvent } from './event';
-import type { ImageElem } from '@icqqjs/icqq';
 import ReconnectingWebSocket from 'reconnecting-websocket';
 
-export interface CreateNapCatParams extends CreateQQClientParamsBase {
-  type: 'napcat';
-  wsUrl: string;
-}
+// OneBot uses message_id here; dedicated forward actions accept messages on both backends.
+type OneBotParams = Omit<WSSendParam, 'get_forward_msg' | 'send_group_forward_msg' | 'send_private_forward_msg'> & {
+  get_forward_msg: { message_id: string };
+  send_group_forward_msg: { group_id: number; messages: Send['node'][] };
+  send_private_forward_msg: { user_id: number; messages: Send['node'][] };
+};
+
+type OneBotReturn = Omit<WSSendReturn, 'get_forward_msg'> & {
+  get_forward_msg: { messages: OneBotForwardMessage[] };
+};
 
 export class NapCatClient extends QQClient {
+  public readonly kind = 'napcat' as const;
   private constructor(id: number, private readonly wsUrl: string) {
     super(id);
     this.logger = getLogger(`NapCatClient - ${id}`);
@@ -45,8 +52,8 @@ export class NapCatClient extends QQClient {
   private readonly echoMap = new Map<string, { resolve: (result: any) => void; reject: (result: any) => void }>();
   private echoSeq = 0;
 
-  public async callApi<T extends keyof WSSendReturn>(action: T, params?: WSSendParam[T]): Promise<WSSendReturn[T]> {
-    return new Promise<WSSendReturn[T]>((resolve, reject) => {
+  public async callApi<T extends keyof OneBotReturn>(action: T, params?: OneBotParams[T]): Promise<OneBotReturn[T]> {
+    return new Promise<OneBotReturn[T]>((resolve, reject) => {
       const echo = `${new Date().getTime()}-${this.echoSeq++}-${random.int(100000, 999999)}`;
       this.echoMap.set(echo, { resolve, reject });
       this.ws.send(JSON.stringify({ action, params, echo }));
@@ -65,7 +72,7 @@ export class NapCatClient extends QQClient {
         promise.resolve(data.data);
       }
       else {
-        promise.reject(data.message);
+        promise.reject(new Error(data.message));
       }
       return;
     }
@@ -107,7 +114,7 @@ export class NapCatClient extends QQClient {
       // 上报没有群名
       chat = await this.pickGroup(data.group_id);
     }
-    const message = (data.message as unknown as Receive[keyof Receive][]);
+    const message = (data.message as unknown as OneBotReceive[]);
     const replyNode = message.find(it => it.type === 'reply');
     if (replyNode) {
       message.splice(message.indexOf(replyNode), 1);

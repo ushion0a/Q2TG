@@ -1,5 +1,5 @@
 import { Api, TelegramClient } from 'telegram';
-import { BotAuthParams, UserAuthParams } from 'telegram/client/auth';
+import { BotAuthParams, QrCodeAuthParams, UserAuthParams } from 'telegram/client/auth';
 import { NewMessage, NewMessageEvent, Raw } from 'telegram/events';
 import { EditedMessage, EditedMessageEvent } from 'telegram/events/EditedMessage';
 import { DeletedMessage, DeletedMessageEvent } from 'telegram/events/DeletedMessage';
@@ -31,7 +31,7 @@ export default class Telegram {
   private readonly onChannelUserTypingHandlers: Array<ChannelUserTypingHandler> = [];
   public me: Api.User;
 
-  private static existedBots = {} as { [id: number]: Telegram };
+  private static existedBots = {} as { [id: number]: Promise<Telegram> };
 
   public get sessionId() {
     return (this.client.session as TelegramSession).dbId;
@@ -68,24 +68,48 @@ export default class Telegram {
     this.client.logger.setLevel(env.TG_LOG_LEVEL as LogLevel);
   }
 
-  public static async create(startArgs: UserAuthParams | BotAuthParams, appName = 'Q2TG') {
-    const bot = new this(appName);
-    await bot.client.start(startArgs);
-    this.existedBots[bot.sessionId] = bot;
-    await bot.config();
-    return bot;
+  private static async authenticate(appName: string, start: (client: TelegramClient) => Promise<unknown>, sessionId?: number) {
+    const bot = new this(appName, sessionId);
+    try {
+      await start(bot.client);
+      await bot.config();
+      this.existedBots[bot.sessionId] = Promise.resolve(bot);
+      return bot;
+    }
+    catch (error) {
+      await bot.client.disconnect();
+      throw error;
+    }
+  }
+
+  public static create(startArgs: UserAuthParams | BotAuthParams, appName = 'Q2TG') {
+    return this.authenticate(appName, client => client.start(startArgs));
+  }
+
+  public static createWithQrCode(startArgs: QrCodeAuthParams, appName = 'Q2TG') {
+    return this.authenticate(appName, async client => {
+      await client.connect();
+      await client.signInUserWithQrCode({ apiId: env.TG_API_ID, apiHash: env.TG_API_HASH }, startArgs);
+    });
   }
 
   public static async connect(sessionId: number, appName = 'Q2TG') {
-    if (this.existedBots[sessionId]) {
-      // 已经创建过就不会再次创建，可用于两个 instance 共享 user bot
-      return this.existedBots[sessionId];
+    // 已经创建过就不会再次创建，可用于两个 instance 共享 user bot
+    if (this.existedBots[sessionId]) return await this.existedBots[sessionId];
+    const connection = this.authenticate(appName, client => client.connect(), sessionId);
+    this.existedBots[sessionId] = connection;
+    try {
+      return await connection;
     }
-    const bot = new this(appName, sessionId);
-    this.existedBots[sessionId] = bot;
-    await bot.client.connect();
-    await bot.config();
-    return bot;
+    catch (error) {
+      delete this.existedBots[sessionId];
+      throw error;
+    }
+  }
+
+  public disconnect() {
+    delete Telegram.existedBots[this.sessionId];
+    return this.client.disconnect();
   }
 
   private async config() {
@@ -175,6 +199,10 @@ export default class Telegram {
 
   public addDeletedMessageEventHandler(handler: (event: DeletedMessageEvent) => any) {
     this.client.addEventHandler(handler, new DeletedMessage({}));
+  }
+
+  public removeDeletedMessageEventHandler(handler: (event: DeletedMessageEvent) => unknown) {
+    this.client.removeEventHandler(handler, new DeletedMessage({}));
   }
 
   public addChannelParticipantEventHandler(handler: (event: Api.UpdateChannelParticipant) => any) {

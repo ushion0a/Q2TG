@@ -6,7 +6,6 @@ import { Button } from 'telegram/tl/custom/button';
 import setupHelper from '../helpers/setupHelper';
 import commands from '../constants/commands';
 import { WorkMode } from '../types/definitions';
-import { md5Hex } from '../utils/hashing';
 import Instance from '../models/Instance';
 import env from '../models/env';
 import { QQClient } from '../client/QQClient';
@@ -17,10 +16,9 @@ export default class SetupController {
   private readonly setupService: SetupService;
   private readonly log: Logger;
   private isInProgress = false;
-  private waitForFinishCallbacks: Array<(ret: { tgUser: Telegram, oicq: QQClient }) => unknown> = [];
-  // 创建的 UserBot
-  private tgUser: Telegram;
-  private oicq: QQClient;
+  private waitForFinishCallbacks: Array<(ret: { tgUser?: Telegram, qqClient: QQClient }) => unknown> = [];
+  private tgUser?: Telegram;
+  private qqClient: QQClient;
 
   constructor(private readonly instance: Instance,
               private readonly tgBot: Telegram) {
@@ -31,22 +29,22 @@ export default class SetupController {
   }
 
   private handleMessage = async (message: Api.Message) => {
-    if (this.isInProgress || !message.isPrivate) {
-      return false;
-    }
-
+    if (this.isInProgress || !message.isPrivate) return false;
     if (message.message === '/setup' || message.message === '/start setup' || message.message === '/start') {
       this.isInProgress = true;
-      await this.doSetup(Number(message.sender.id));
-      await this.finishSetup();
-      return true;
+      try {
+        await this.doSetup(Number(message.sender.id));
+        await this.finishSetup();
+        return true;
+      }
+      finally {
+        this.isInProgress = false;
+      }
     }
-
     return false;
   };
 
   private async doSetup(ownerId: number) {
-    // 设置 owner
     try {
       await this.setupService.claimOwner(ownerId);
     }
@@ -56,7 +54,7 @@ export default class SetupController {
       this.isInProgress = false;
       throw e;
     }
-    // 设置工作模式
+
     let workMode: WorkMode | '' = '';
     try {
       while (!workMode) {
@@ -75,26 +73,15 @@ export default class SetupController {
       this.isInProgress = false;
       throw e;
     }
-    // 登录 oicq
+
     if (this.instance.qq) {
-      await this.setupService.informOwner('正在登录已设置好的 QQ');
-      this.oicq = await QQClient.create({
-        type: this.instance.qq.type,
+      if (this.instance.qq.type !== 'napcat') {
+        throw new Error('当前实例仍配置为已移除的旧 QQ 后端，请在数据库中改用 NapCat 后端后重试');
+      }
+      await this.setupService.informOwner('正在连接已设置好的 OneBot 后端');
+      this.qqClient = await QQClient.create({
+        type: 'napcat',
         id: this.instance.qq.id,
-        uin: Number(this.instance.qq.uin),
-        password: this.instance.qq.password,
-        platform: this.instance.qq.platform,
-        signApi: this.instance.qq.signApi,
-        signVer: this.instance.qq.signVer,
-        signDockerId: this.instance.qq.signDockerId,
-        onVerifyDevice: async (phone) => {
-          return await this.setupService.waitForOwnerInput(`请输入手机 ${phone} 收到的验证码`);
-        },
-        onVerifySlider: async (url) => {
-          return await this.setupService.waitForOwnerInput(`收到滑块验证码 <code>${url}</code>\n` +
-            '请使用<a href="https://github.com/mzdluo123/TxCaptchaHelper/releases">此软件</a>验证并输入 Ticket',
-          );
-        },
         wsUrl: this.instance.qq.wsUrl,
       });
     }
@@ -102,82 +89,49 @@ export default class SetupController {
       await this.tryConnectNapCat(env.NAPCAT_WS_URL);
     }
     else {
-      let uin = NaN, wsUrl = '';
-      while (isNaN(uin) && !wsUrl) {
-        const input = await this.setupService.waitForOwnerInput('请输入要登录 QQ 号');
-        uin = Number(input);
-        if (/wss?:\/\//.test(input)) {
+      let wsUrl = '';
+      while (!wsUrl) {
+        const input = await this.setupService.waitForOwnerInput('请输入 NapCat / LLOneBot WebSocket 地址，例如 ws://onebot:3001');
+        if (/^wss?:\/\/\S+$/.test(input)) {
           wsUrl = input;
         }
+        else {
+          await this.setupService.informOwner('地址格式不正确，请输入 ws:// 或 wss:// 开头的 OneBot WebSocket 地址');
+        }
       }
-      if (uin)
-        try {
-          const platformText = await this.setupService.waitForOwnerInput('请选择登录协议', [
-            [Button.text('安卓手机', true, true)],
-            [Button.text('安卓平板', true, true)],
-            [Button.text('iPad', true, true)],
-          ]);
-          const platform = setupHelper.convertTextToPlatform(platformText);
-
-          let signApi: string;
-
-          if (!env.SIGN_API) {
-            signApi = await this.setupService.waitForOwnerInput('请输入签名服务器地址', [
-              [Button.text('不需要签名服务器', true, true)],
-            ]);
-            signApi = setupHelper.checkSignApiAddress(signApi);
-          }
-
-          let signVer: string;
-
-          if (signApi && !env.SIGN_VER) {
-            signVer = await this.setupService.waitForOwnerInput('请输入签名服务器版本', [
-              [Button.text('8.9.63', true, true),
-                Button.text('8.9.68', true, true)],
-              [Button.text('8.9.70', true, true),
-                Button.text('8.9.71', true, true),
-                Button.text('8.9.73', true, true)],
-              [Button.text('8.9.78', true, true),
-                Button.text('8.9.83', true, true)],
-            ]);
-          }
-
-          let password = await this.setupService.waitForOwnerInput('请输入密码', undefined, true);
-          password = md5Hex(password);
-          this.oicq = await this.setupService.createOicq(uin, password, platform, signApi, signVer);
-          this.instance.qqBotId = this.oicq.id;
-          await this.setupService.informOwner(`登录成功`);
-        }
-        catch (e) {
-          this.log.error('登录 OICQ 失败', e);
-          posthog.capture('登录 OICQ 失败', { error: e });
-          await this.setupService.informOwner(`登录失败\n${e.message}`);
-          this.isInProgress = false;
-          throw e;
-        }
-      else
-        await this.tryConnectNapCat(wsUrl);
+      await this.tryConnectNapCat(wsUrl);
     }
-    // 登录 tg UserBot
+
+    if (env.DISABLE_TG_USERBOT) {
+      await this.setupService.informOwner('UserBot 已通过环境变量禁用，跳过登录。需要启用时请移除 DISABLE_TG_USERBOT 并重启。');
+      return;
+    }
     if (this.instance.userSessionId) {
-      await this.setupService.informOwner('userSessionId 已经存在，跳过');
-      this.tgUser = await Telegram.connect(this.instance.userSessionId);
-    }
-    else
       try {
-        const phoneNumber = await this.setupService.waitForOwnerInput('创建 Telegram UserBot，请输入你的手机号码（需要带国家区号，例如：+86）');
-        await this.setupService.informOwner('正在登录，请稍候…');
-        this.tgUser = await this.setupService.createUserBot(phoneNumber);
-        this.instance.userSessionId = this.tgUser.sessionId;
-        await this.setupService.informOwner(`登录成功\n请使用下面的菜单开始创建转发！`);
+        this.tgUser = await Telegram.connect(this.instance.userSessionId);
+        await this.setupService.informOwner('UserBot 已连接');
+        return;
       }
       catch (e) {
-        this.log.error('创建 UserBot 失败', e);
-        posthog.capture('创建 UserBot 失败', { error: e });
-        await this.setupService.informOwner(`登录失败\n${e.message}`);
-        this.isInProgress = false;
-        throw e;
+        this.log.warn('连接已有 UserBot 失败，将重新扫码登录', e);
+        await this.setupService.informOwner('已有 UserBot session 连接失败，将生成新的扫码登录二维码。');
       }
+    }
+    try {
+      await this.setupService.informOwner('正在生成 UserBot 登录二维码，请用 Telegram 手机客户端扫码。');
+      this.tgUser = await this.setupService.createUserBotByQrCode();
+      await this.instance.setUserSessionId(this.tgUser.sessionId);
+      await this.setupService.informOwner('UserBot 登录成功\n请使用下面的菜单开始创建转发！');
+    }
+    catch (e) {
+      if (this.tgUser) {
+        await this.tgUser.disconnect();
+        this.tgUser = undefined;
+      }
+      this.log.error('创建 UserBot 失败，继续以 Bot 模式完成配置', e);
+      posthog.capture('创建 UserBot 失败', { error: e });
+      await this.setupService.informOwner('UserBot 登录失败，已继续以 Bot 模式完成配置。\n之后可发送 /userbot_login 重新扫码登录。');
+    }
   }
 
   private async tryConnectNapCat(wsUrl: string) {
@@ -188,12 +142,12 @@ export default class SetupController {
           wsUrl,
         },
       });
-      this.oicq = await QQClient.create({
+      this.qqClient = await QQClient.create({
         ...dbQQBot,
         type: 'napcat',
       });
       this.instance.qqBotId = dbQQBot.id;
-      await this.setupService.informOwner(`连接 NapCat 成功`);
+      await this.setupService.informOwner('连接 NapCat 成功');
     }
     catch (e) {
       this.log.error('连接 NapCat 失败', e);
@@ -208,14 +162,14 @@ export default class SetupController {
     this.tgBot.removeNewMessageEventHandler(this.handleMessage);
     this.isInProgress = false;
     await this.setupService.finishConfig();
-    this.waitForFinishCallbacks.forEach(e => e({
+    this.waitForFinishCallbacks.forEach(callback => callback({
       tgUser: this.tgUser,
-      oicq: this.oicq,
+      qqClient: this.qqClient,
     }));
   }
 
   public waitForFinish() {
-    return new Promise<{ tgUser: Telegram, oicq: QQClient }>(resolve => {
+    return new Promise<{ tgUser?: Telegram, qqClient: QQClient }>(resolve => {
       this.waitForFinishCallbacks.push(resolve);
     });
   }

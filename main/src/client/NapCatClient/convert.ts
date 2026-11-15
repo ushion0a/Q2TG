@@ -1,12 +1,11 @@
-import type { Receive, Send, WSSendReturn } from 'node-napcat-ts';
-import { ForwardMessage, SendableElem } from '../QQClient';
-import { ImageElem, MessageElem } from '@icqqjs/icqq';
+import type { Receive, Send } from 'node-napcat-ts';
+import { FaceElem, ForwardMessage, ImageElem, MessageElem, SendableElem } from '../QQClient';
 import { file as createTempFileBase, FileResult } from 'tmp-promise';
 import fsP from 'fs/promises';
 import env from '../../models/env';
 import fs from 'fs';
 import { Readable } from 'node:stream';
-import { FaceElem } from '@icqqjs/icqq/lib/message/elements';
+import { pipeline } from 'node:stream/promises';
 
 const createTempFile = (options: Parameters<typeof createTempFileBase>[0] = {}) => createTempFileBase({
   tmpdir: env.CACHE_DIR,
@@ -36,59 +35,71 @@ export const messageElemToNapCatSendable = async (elem: SendableElem): Promise<{
       });
     case 'image':
     case 'record':
-    case 'video':
+    case 'video': {
       const tempFiles: FileResult[] = [];
-      if (Buffer.isBuffer(elem.file)) {
-        const file = await createTempFile({ postfix: '.tmp' });
-        tempFiles.push(file);
-        await fsP.writeFile(file.path, elem.file);
-        elem.file = file.path;
+      let mediaFile = elem.file;
+      try {
+        if (Buffer.isBuffer(mediaFile)) {
+          const file = await createTempFile({ postfix: '.tmp' });
+          tempFiles.push(file);
+          await fsP.writeFile(file.path, mediaFile);
+          mediaFile = file.path;
+        }
+        else if (mediaFile instanceof Readable) {
+          const file = await createTempFile({ postfix: '.tmp' });
+          tempFiles.push(file);
+          await pipeline(mediaFile, fs.createWriteStream(file.path));
+          mediaFile = file.path;
+        }
+        if (!/^(https?|file):\/\//.test(mediaFile) && mediaFile.startsWith('/')) {
+          mediaFile = `file://${mediaFile}`;
+        }
+        return {
+          elem: {
+            type: elem.type,
+            data: {
+              ...elem,
+              file: mediaFile,
+              summary: ('brief' in elem && elem.brief) || env.IMAGE_SUMMARY || (`[Q2TG ${elem.type}]`),
+              name: elem.type,
+              sub_type: ('asface' in elem && elem.asface) ? 7 : 0,
+            },
+          } as any,
+          tempFiles,
+        };
       }
-      else if (typeof elem.file === 'object' && 'pipe' in elem.file) {
-        const file = await createTempFile({ postfix: '.tmp' });
-        tempFiles.push(file);
-        await new Promise((resolve, reject) => {
-          const writeStream = fs.createWriteStream(file.path);
-          writeStream.on('error', reject);
-          writeStream.on('finish', resolve);
-          (elem.file as Readable).pipe(writeStream);
-        });
-        elem.file = file.path;
+      catch (error) {
+        await Promise.all(tempFiles.map(file => file.cleanup()));
+        throw error;
       }
-      if (!/^(https?|file):\/\//.test(elem.file) && elem.file.startsWith('/')) {
-        elem.file = `file://${elem.file}`;
-      }
-      elem.file = elem.file.replace('D:\\Projects\\Q2TG\\next\\main\\data\\cache\\', '/app/.config/QQ/NapCat/temp/');
-      return {
-        elem: {
-          type: elem.type,
-          data: {
-            ...elem,
-            file: elem.file,
-            summary: ('brief' in elem && elem.brief) || env.IMAGE_SUMMARY || (`[Q2TG ${elem.type}]`),
-            name: elem.type,
-            sub_type: ('asface' in elem && elem.asface) ? 7 : 0,
-          },
-        } as any,
-        tempFiles,
-      };
+    }
     case 'node': {
       let message = elem.message;
       if (!Array.isArray(message)) {
         message = [message];
       }
-      const forward = await Promise.all(message.map(it => messageElemToNapCatSendable(typeof it === 'string' ? { type: 'text', text: it } : it as SendableElem)));
-      return {
-        elem: {
+      const tempFiles: FileResult[] = [];
+      try {
+        const content: Send[keyof Send][] = [];
+        for (const item of message) {
+          const converted = await messageElemToNapCatSendable(typeof item === 'string' ? { type: 'text', text: item } : item);
+          content.push(converted.elem);
+          tempFiles.push(...converted.tempFiles);
+        }
+        const node = {
           type: 'node',
           data: {
             user_id: elem.user_id,
             nickname: elem.nickname,
-            content: forward.map(it => it.elem),
+            content,
           },
-        } as any,
-        tempFiles: forward.flatMap(it => it.tempFiles),
-      };
+        } as const;
+        return { elem: node, tempFiles };
+      }
+      catch (error) {
+        await Promise.all(tempFiles.map(file => file.cleanup()));
+        throw error;
+      }
     }
     case 'sface':
     default:
@@ -111,7 +122,26 @@ export type ImageElemEx = ImageElem & {
   brief?: string,
 }
 
-export const napCatReceiveToMessageElem = (data: Receive[keyof Receive]): MessageElem | NapCatForwardElem | FaceElemEx => {
+export type OneBotForwardMessage = {
+  message_type?: string;
+  group_id?: number;
+  sender: { user_id: number; nickname: string; card?: string };
+  time: number;
+  message_id?: number;
+  raw_message?: string;
+  content?: OneBotReceive[];
+  message?: OneBotReceive[];
+};
+
+export type OneBotReceive = Exclude<Receive[keyof Receive], { type: 'forward' | 'mface' }> | {
+  type: 'forward';
+  data: { id: string | number; content?: OneBotForwardMessage[] };
+} | {
+  type: 'mface';
+  data: { url: string };
+};
+
+export const napCatReceiveToMessageElem = (data: OneBotReceive): MessageElem | NapCatForwardElem | FaceElemEx => {
   switch (data.type) {
     case 'text':
     case 'face':
@@ -124,12 +154,11 @@ export const napCatReceiveToMessageElem = (data: Receive[keyof Receive]): Messag
         type: data.type,
         asface: 'sub_type' in data.data && parseInt(data.data.sub_type) > 0,
       } as any;
-    // @ts-ignore
     case 'mface':
       return {
         type: 'image',
-        url: (data as any).data.url,
-        file: (data as any).data.url,
+        url: data.data.url,
+        file: data.data.url,
       };
     case 'at':
       const qqNum = Number(data.data.qq);
@@ -163,8 +192,8 @@ export const napCatReceiveToMessageElem = (data: Receive[keyof Receive]): Messag
     case 'forward':
       return {
         type: 'forward',
-        id: data.data.id as any,
-        content: 'content' in data.data ? napCatForwardMultiple(data.data.content as any) : undefined,
+        id: String(data.data.id),
+        content: data.data.content === undefined ? undefined : napCatForwardMultiple(data.data.content),
       };
     case 'reply':
       return {
@@ -176,12 +205,20 @@ export const napCatReceiveToMessageElem = (data: Receive[keyof Receive]): Messag
   }
 };
 
-export const napCatForwardMultiple = (messages: WSSendReturn['get_forward_msg']['messages']): ForwardMessage[] => messages.map(it => ({
-  group_id: it.message_type === 'group' ? it.group_id : undefined,
-  nickname: it.sender.card || it.sender.nickname,
-  time: it.time,
-  user_id: it.sender.user_id,
-  seq: it.message_id,
-  raw_message: it.raw_message,
-  message: ((it as any).content || (it as any).message).map(napCatReceiveToMessageElem),
-}));
+export const napCatForwardMultiple = (messages: OneBotForwardMessage[]): ForwardMessage[] => {
+  if (!Array.isArray(messages)) throw new Error('OneBot 合并转发 messages 必须是数组');
+  return messages.map(item => {
+    const content = item.content ?? item.message;
+    if (!Array.isArray(content)) throw new Error('OneBot 合并转发节点缺少 content/message 数组');
+    const message = content.map(napCatReceiveToMessageElem);
+    return {
+      group_id: item.group_id,
+      nickname: item.sender.card || item.sender.nickname,
+      time: item.time,
+      user_id: item.sender.user_id,
+      seq: item.message_id ?? 0,
+      raw_message: item.raw_message ?? message.filter(elem => elem.type === 'text').map(elem => elem.text).join(''),
+      message,
+    };
+  });
+};
