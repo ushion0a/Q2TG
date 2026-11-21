@@ -44,12 +44,16 @@ const configParsed = z.object({
   UI_PATH: z.string().optional(),
   UI_PROXY: z.string().url().optional(),
   WEB_ENDPOINT: z.string().url().optional(),
+  INSTANT_VIEW_RHASH: z.string().min(1).optional(),
 
   POSTHOG_OPTOUT: z.string().transform((v) => ['true', '1', 'yes'].includes(v.toLowerCase())).default('false'),
 
   REPO: z.string().default('Local Build'),
   REF: z.string().default('Local Build'),
   COMMIT: z.string().default('Local Build'),
+}).refine(config => !config.INSTANT_VIEW_RHASH || !!config.WEB_ENDPOINT, {
+  message: 'INSTANT_VIEW_RHASH 需要同时配置 WEB_ENDPOINT',
+  path: ['WEB_ENDPOINT'],
 }).safeParse(process.env);
 
 if (!configParsed.success) {

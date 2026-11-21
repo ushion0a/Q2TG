@@ -10,7 +10,7 @@ export default async (messages: ForwardMessage[], fromPairId: number) => {
         ? { type: 'forward', resId: elem.id, fileName: '' }
         : forwardHelper.processJson(elem.data);
       if (parsed.type !== 'forward') continue;
-      let entity = await db.forwardMultiple.findFirst({ where: { resId: parsed.resId } });
+      let entity = await db.forwardMultiple.findFirst({ where: { resId: parsed.resId, fromPairId } });
       if (!entity) {
         entity = await db.forwardMultiple.create({
           data: {

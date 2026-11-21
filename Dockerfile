@@ -28,6 +28,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store,sharing=locked \
 COPY main/tsconfig.json main/build.ts /app/main/
 COPY main/prisma /app/main/prisma
 COPY main/src /app/main/src
+COPY main/assets /app/main/assets
 RUN cd main && pnpm exec prisma generate
 RUN cd main && pnpm run build
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store,sharing=locked \

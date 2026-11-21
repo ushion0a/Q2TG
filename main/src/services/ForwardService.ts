@@ -11,7 +11,6 @@ import { file as createTempFileBase, FileResult } from 'tmp-promise';
 // @ts-ignore
 import eviltransform from 'eviltransform';
 import axios from 'axios';
-import { md5Hex } from '../utils/hashing';
 import Instance from '../models/Instance';
 import { Pair } from '../models/Pair';
 import lottie from '../constants/lottie';
@@ -38,6 +37,7 @@ import memberRoleCache from '../helpers/memberRoleCache';
 import path from 'path';
 import { fileTypeFromBuffer, fileTypeFromFile, FileTypeResult } from 'file-type';
 import silk from '../encoding/silk';
+import { prepareForwardMultiple } from '../helpers/forwardMultiple';
 
 const NOT_CHAINABLE_ELEMENTS = ['flash', 'record', 'video', 'location', 'share', 'json', 'xml', 'poke'];
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/apng', 'image/webp', 'image/gif', 'image/bmp', 'image/tiff', 'image/x-icon', 'image/avif', 'image/heic', 'image/heif'];
@@ -145,46 +145,9 @@ export default class ForwardService {
         }
       };
       const useForward = async (resId: string, fileName?: string, messages?: ForwardMessage[]) => {
-        if (!messages) {
-          try {
-            messages = await pair.qq.getForwardMsg(resId, fileName);
-          }
-          catch (e) {
-            posthog.capture('转发多条消息（无法获取）', { error: e });
-            message = '[<i>转发多条消息（无法获取）</i>]';
-          }
-        }
-        if (messages)
-          message = helper.generateForwardBrief(messages);
-
-        if (env.WEB_ENDPOINT) {
-          const dbEntry = await db.forwardMultiple.create({
-            data: { resId, fileName, fromPairId: pair.dbId },
-          });
-          const hash = dbEntry.id;
-          const viewerUrl = env.CRV_VIEWER_APP ? `${env.CRV_VIEWER_APP}?startapp=${hash}` : `${env.WEB_ENDPOINT}/ui/chatRecord?tgWebAppStartParam=${hash}`;
-          buttons.push(Button.url('📃查看', viewerUrl));
-        }
-        else if (env.CRV_API) {
-          if (!message) return;
-          const hash = md5Hex(resId);
-          const viewerUrl = env.CRV_VIEWER_APP ? `${env.CRV_VIEWER_APP}?startapp=${hash}` : `${env.CRV_API}/?hash=${hash}`;
-          buttons.push(Button.url('📃查看', viewerUrl));
-          // 传到 Cloudflare
-          axios.post(`${env.CRV_API}/add`, {
-            auth: env.CRV_KEY,
-            key: hash,
-            data: messages,
-          })
-            .then(data => this.log.trace('上传消息记录到 Cloudflare', data.data))
-            .catch(e => {
-              this.log.error('上传消息记录到 Cloudflare 失败', e);
-              posthog.capture('上传消息记录到 Cloudflare 失败', { error: e });
-            });
-        }
-        else {
-          message = '[<i>转发多条消息（未配置）</i>]';
-        }
+        const preview = await prepareForwardMultiple(pair, { resId, fileName, messages }, this.log);
+        message = preview.message;
+        buttons.push(...preview.buttons);
       };
       const useCrhTrain = async () => {
         let existed = this.crhPlayerInfo.get(pair);

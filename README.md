@@ -19,6 +19,14 @@ UserBot 暂时无法登录时，程序可以继续以 Bot 模式运行；也可�
 
 GitHub Actions 在推送后使用仓库的 `GITHUB_TOKEN` 发布 `ghcr.io/<仓库所有者>/q2tg`，需要 `contents: read` 和 `packages: write` 权限。发布后会按镜像 digest 拉取，并检查容器内 Node 版本和 OCI 提交标记。
 
+## 合并聊天记录的 Telegram 即时预览
+
+配置公网 HTTPS 的 `WEB_ENDPOINT` 后，合并记录除了原查看器，还可通过 `/forward/<记录 UUID>` 获取不依赖 JavaScript 的完整文章页，供 Telegram 抓取。文字、图片、发送者、时间和嵌套记录均在服务器端输出；原查看器仍保留，用于复杂卡片和无法直接播放的媒体。
+
+在 [Telegram Instant View 编辑器](https://instantview.telegram.org/my/) 中打开一条实际记录的文章 URL，将 `main/assets/instant-view.template` 的规则粘贴到模板中并保存。确认生成结果后，从「View in Telegram」链接中取得 `rhash`，设置 `INSTANT_VIEW_RHASH=<你的 rhash>` 并重启 Q2TG。新的合并转发消息会增加「即时预览」按钮；嵌套记录也使用同一个模板。未配置 `INSTANT_VIEW_RHASH` 时继续使用原查看器。
+
+Telegram 的服务器必须能访问文章页和媒体地址。内容由自己的 Q2TG 服务提供，不会另行发布到 Telegraph；Instant View 会将抓取结果缓存到 Telegram。该路径不能放在登录页或 JavaScript 验证之后。文章页与原查看器使用相同的 UUID 链接权限。
+
 ## 支持的消息类型
 
 - [x] 文字（双向）

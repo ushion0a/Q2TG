@@ -220,7 +220,7 @@ export default {
     messages = messages.slice(0, 4);
     let result = '<b>转发的消息记录</b>';
     for (const message of messages) {
-      result += `\n<b>${message.nickname}: </b>` +
+      result += `\n<b>${htmlEscape(message.nickname)}: </b>` +
         `${htmlEscape(message.raw_message.length > 10 ? message.raw_message.substring(0, 10) + '…' : message.raw_message)}`;
     }
     if (count > messages.length) {

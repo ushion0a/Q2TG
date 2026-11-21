@@ -1,0 +1,6 @@
+~version: "2.1"
+
+?exists: //article[@id="q2tg-record"]
+title: //h1[@id="record-title"]
+body: //article[@id="q2tg-record"]
+site_name: "Q2TG"
