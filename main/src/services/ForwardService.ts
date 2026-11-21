@@ -117,7 +117,8 @@ export default class ForwardService {
         buttons: ButtonLike[] = [],
         replyTo = 0,
         forceDocument = false,
-        isContainAtOrChannelFace = false;
+        isContainAtOrChannelFace = false,
+        instantViewUrl: string | undefined;
       let messageHeader = '', messageHeaderWithLink = '', sender = '';
       if (!event.dm) {
         // 产生头部，这和工作模式没有关系
@@ -147,6 +148,7 @@ export default class ForwardService {
       const useForward = async (resId: string, fileName?: string, messages?: ForwardMessage[]) => {
         const preview = await prepareForwardMultiple(pair, { resId, fileName, messages }, this.log);
         message = preview.message;
+        instantViewUrl = preview.instantViewUrl;
         buttons.push(...preview.buttons);
       };
       const useCrhTrain = async () => {
@@ -536,6 +538,14 @@ export default class ForwardService {
       else if (files.length) {
         messageToSend.file = files;
       }
+      else if (instantViewUrl) {
+        messageToSend.file = new Api.InputMediaWebPage({
+          url: instantViewUrl,
+          forceSmallMedia: true,
+          optional: true,
+        });
+        messageToSend.linkPreview = { showAboveText: false };
+      }
       else if (!event.dm && !((pair.flags | this.instance.flags) & flags.DISABLE_RICH_HEADER) && env.WEB_ENDPOINT
         // 当消息包含链接时不显示 RICH HEADER
         && (isContainAtOrChannelFace || !isContainsUrl(message))) {
@@ -567,6 +577,9 @@ export default class ForwardService {
 
       if (!richHeaderUsed) {
         message = messageHeaderWithLink + (message && messageHeaderWithLink ? '\n' : '') + message;
+      }
+      if (instantViewUrl && messageToSend.file instanceof Api.InputMediaWebPage) {
+        message = `<a href="${helper.htmlEscape(instantViewUrl)}">\u200e</a>` + message;
       }
       message && (messageToSend.message = message);
 

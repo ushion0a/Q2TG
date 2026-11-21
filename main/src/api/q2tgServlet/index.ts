@@ -31,7 +31,6 @@ let app = new Elysia()
         'content-type': 'text/html; charset=utf-8',
         'content-security-policy': "default-src 'none'; img-src http: https:; media-src http: https:; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
         'referrer-policy': 'no-referrer',
-        'x-robots-tag': 'noindex, nofollow',
       },
     });
   }, {

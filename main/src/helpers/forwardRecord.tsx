@@ -106,7 +106,7 @@ export async function renderForwardRecord(id: string, messages: readonly Forward
       <meta charset="UTF-8"/>
       <meta name="viewport" content="width=device-width, initial-scale=1"/>
       <meta name="color-scheme" content="light dark"/>
-      <meta name="robots" content="noindex, nofollow"/>
+      <meta property="og:site_name" content="Q2TG"/>
       <meta property="og:title" content="合并聊天记录"/>
       <meta property="og:description" content={`共 ${messages.length} 条消息`}/>
       <title>合并聊天记录</title>

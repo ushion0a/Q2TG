@@ -17,6 +17,7 @@ export async function prepareForwardMultiple(
 ) {
   let messages = record.messages;
   let message = '';
+  let instantViewUrl: string | undefined;
   const buttons: ReturnType<typeof Button.url>[] = [];
   if (!messages) {
     try {
@@ -35,11 +36,10 @@ export async function prepareForwardMultiple(
       data: { resId: record.resId, fileName: record.fileName, fromPairId: pair.dbId },
     });
     buttons.push(Button.url('📃查看', getForwardViewerUrl(entry.id)));
-    const instantViewUrl = getInstantViewUrl(entry.id);
-    if (instantViewUrl) buttons.push(Button.url('即时预览', instantViewUrl));
+    instantViewUrl = getInstantViewUrl(entry.id);
   }
   else if (env.CRV_API) {
-    if (!message) return { message, buttons };
+    if (!message) return { message, buttons, instantViewUrl };
     const hash = md5Hex(record.resId);
     buttons.push(Button.url('📃查看', getForwardViewerUrl(hash)));
     axios.post(`${env.CRV_API}/add`, {
@@ -57,5 +57,5 @@ export async function prepareForwardMultiple(
   else {
     message = '[<i>转发多条消息（未配置）</i>]';
   }
-  return { message, buttons };
+  return { message, buttons, instantViewUrl };
 }
