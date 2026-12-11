@@ -28,11 +28,22 @@ const httpsAgent = new https.Agent({
 });
 
 export async function fetchFile(url: string): Promise<Buffer> {
-  const res = await axios.get(url, {
-    responseType: 'arraybuffer',
-    httpsAgent,
-  });
-  return res.data;
+  try {
+    const res = await axios.get(url, {
+      responseType: 'arraybuffer',
+      httpsAgent,
+    });
+    return res.data;
+  }
+  catch (error) {
+    if (!axios.isAxiosError(error)) throw error;
+
+    const hostname = URL.parse(url)?.hostname || 'unknown host';
+    const status = error.response?.status;
+    const reason = status ? `HTTP ${status}` : error.code || 'network error';
+    // 不保留原始错误，否则日志仍会展开请求、响应和带签名的 URL。
+    throw new Error(`Download from ${hostname} failed: ${reason}`);
+  }
 }
 
 export function getAvatar(room: number | Friend | Group) {
